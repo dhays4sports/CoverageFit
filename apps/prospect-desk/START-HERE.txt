@@ -1,10 +1,11 @@
-PROSPECT DESK — Windows private pilot 0.3.0
+PROSPECT DESK — Windows contextual assist 0.5.0-rc.1
 
 START
 1. Download the Windows ZIP on your Windows laptop.
 2. Right-click the ZIP and choose Extract All. Keep all extracted files together.
 3. Open Prospect Desk.exe in the extracted folder. No Node or Python is needed.
-4. Open Connection & settings. Enter your existing OpenAI API key there.
+4. For an upgrade, first quit the prior version from its tray. Keep its application folder and a closed-app copy of the entire data directory shown in Settings, including evidence and pending receipts. Extract this build separately.
+5. Open Connection & settings. Enter your existing OpenAI API key there.
    Never paste your key into a conversation or a prospect profile.
    The default model is gpt-4.1-mini. You can change it to an image-capable
    Responses API model with Structured Outputs available to your project.
@@ -12,7 +13,11 @@ START
 FIRST WORKFLOW
 Use Find shared prospect after connecting the server, or start an independent work thread.
 Press Ctrl+Shift+Space and drag over an area of the display under your cursor.
-Choose the current thread, another thread, a prospect, or a new thread.
+The compact composer starts independent. Choose a thread or prospect explicitly.
+Keep capture saves the crop locally. Discard drops the current preview.
+Use Add capture to compare regions in the same thread. Enter submits; Shift+Enter adds a line.
+Prospect 360 shows the shared policy selector and existing review. Open workspace keeps the thread.
+The full workspace Capture button and the shortcut preference retain the earlier workflow.
 Add your context or choose a workflow action. Click Process screenshot.
 Continue the conversation, add screenshots, and correct the analysis.
 Choose Review profile updates when the discussion is ready.

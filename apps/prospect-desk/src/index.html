@@ -8,9 +8,15 @@
  <div class="list-label"><span id="listLabel">YOUR THREADS</span><button id="newThread" class="icon-button" title="New work thread">+</button></div>
  <input id="search" class="search" placeholder="Search threads or prospects…" aria-label="Search workspace">
  <div id="threadList" class="thread-list"></div>
- <div class="sidebar-bottom"><div class="local"><span></span> Private desktop workspace</div><button id="settings" class="settings-button">⚙ Connection & settings</button></div>
+ <div class="sidebar-bottom"><div class="local"><span></span> Private desktop workspace</div><label><input type="checkbox" id="legacyShortcut"> Shortcut opens full workspace</label><button id="settings" class="settings-button">⚙ Connection & settings</button></div>
 </aside>
 <main>
+ <section class="assist-controls" aria-label="Contextual Assist">
+  <strong class="assist-brand">Prospect Desk</strong><select id="assistThread" aria-label="Conversation"></select>
+  <button id="assistProfile" aria-controls="profilePanel" aria-expanded="false">Prospect 360</button><button id="assistExpand">Open workspace</button><output id="assistContext"></output>
+  <img id="stagedFrame" hidden alt="Selected region"><button id="keepFrame" hidden>Keep capture</button>
+  <button id="discardFrame" hidden>Discard</button><button id="assistCapture">Add capture</button>
+ </section>
  <header><div><div class="eyebrow" id="eyebrow">CAPTURE → THINK → REVIEW</div><h1 id="pageTitle">A place for the next step.</h1></div><div class="header-actions"><span id="connection" class="badge">API not connected</span><button id="quickTask" class="secondary">+ Quick task</button></div></header>
  <div id="threadLayout" class="thread-layout">
   <section class="conversation">
