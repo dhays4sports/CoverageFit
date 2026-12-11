@@ -50,6 +50,15 @@ jobs:
         working-directory: apps/prospect-desk
       - run: npm run dist:zip
         working-directory: apps/prospect-desk
+      - name: Record candidate source and checksum
+        shell: pwsh
+        working-directory: apps/prospect-desk/release
+        run: |
+          $archive = Get-ChildItem -Filter '*.zip' -File
+          if (@($archive).Length -ne 1) { throw 'Expected one Windows archive.' }
+          $hash = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash
+          "$hash  $($archive.Name)" | Set-Content SHA256SUMS.txt
+          git rev-parse HEAD | Set-Content SOURCE.txt
       - name: Packaged application startup smoke
         shell: pwsh
         run: |
@@ -62,5 +71,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Prospect-Desk-Windows-pilot
-          path: apps/prospect-desk/release/*.zip
+          path: |
+            apps/prospect-desk/release/*.zip
+            apps/prospect-desk/release/SHA256SUMS.txt
+            apps/prospect-desk/release/SOURCE.txt
           retention-days: 14

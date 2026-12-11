@@ -7,6 +7,22 @@ const ownerWorkspace = 'virginia-tam:dylan-haysbert';
 const {Store,buildRequest,responseText}=require('./core');
 const {SharedProfiles,origin:profileOrigin}=require('./shared-profile');
 let win,tray,store,shared,quitting=false,capturing=false,captureSession=null,busy=new Set();
+const {frameSelection,panelBounds}=require('./selection');
+let workspaceBounds, workspaceMaximized, compact=false, pendingFrame=null;
+function expand(){
+ if(capturing&&!captureSession?.finished)return;
+ if(compact){
+  win.setAlwaysOnTop(false);win.setMinimumSize(980,650);win.setBounds(workspaceBounds);
+  if(workspaceMaximized)win.maximize();
+  compact=false;win.webContents.send('command','workspace');
+ }
+ show();
+}
+function floatAt(bounds){
+ if(!compact){workspaceMaximized=win.isMaximized();workspaceBounds=win.getNormalBounds();}
+ if(win.isMaximized())win.unmaximize();
+ win.setMinimumSize(1,1);win.setBounds(bounds);win.setAlwaysOnTop(true);compact=true;
+}
 const appDir=()=>app.getPath('userData');
 function key(){const file=path.join(appDir(),'credential.bin');if(!fs.existsSync(file))return process.env.OPENAI_API_KEY||'';if(!safeStorage.isEncryptionAvailable())throw Error('Windows credential encryption is unavailable.');return safeStorage.decryptString(fs.readFileSync(file));}
 function sharedConfig(){const origin=store.data.settings.profileOrigin||'';const file=path.join(appDir(),origin===ownerOrigin?'owner-profile-credential.bin':'profile-credential.bin');if(!origin||!fs.existsSync(file))return {origin,token:''};if(!safeStorage.isEncryptionAvailable())throw Error('Secure credential storage is unavailable.');const c=JSON.parse(safeStorage.decryptString(fs.readFileSync(file)));return {origin,token:c.origin===origin?c.token:''};}
@@ -41,30 +57,43 @@ async function previewSignIn(value){
  signIn.loadURL(backend+'/agent/workspace/?example=1').catch(()=>{if(!done){done=true;signIn.close();reject(Error('Preview sign-in could not load. Existing drafts are preserved.'));}});
  });
 }
-function show(){win.show();win.focus();}
+function show(){if(capturing&&!captureSession?.finished)return;win.show();win.focus();}
 function ready(){if(!win.isDestroyed())win.webContents.send('command','refresh');}
 function status(){return {configured:!!(process.env.OPENAI_API_KEY||fs.existsSync(path.join(appDir(),'credential.bin'))),model:store.data.settings.model,dataPath:appDir(),profileOrigin:store.data.settings.profileOrigin||'',profileConfigured:!!sharedConfig().token,shortcut:globalShortcut.isRegistered('CommandOrControl+Shift+Space')};}
-function guard(event){const f=event.senderFrame;if(!f||f.url!==require('node:url').pathToFileURL(path.join(__dirname,'index.html')).href)throw Error('Unauthorized window.');}
-async function capture(){
- if(capturing)return;capturing=true;const wasVisible=win.isVisible();win.hide();
+function guard(event){const f=event.senderFrame;if(event.sender!==win.webContents||f!==win.webContents.mainFrame||!f||f.url!==require('node:url').pathToFileURL(path.join(__dirname,'index.html')).href)throw Error('Unauthorized window.');}
+async function capture(mode='legacy'){
+ if(capturing||busy.size||pendingFrame)return;
+ if(BrowserWindow.getAllWindows().some(other=>other!==win&&other.isVisible()))return;
+ capturing=true;const wasVisible=win.isVisible();win.hide();
  try {
   await new Promise(r=>setTimeout(r,220));
   const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(display.size.width*display.scaleFactor),height:Math.round(display.size.height*display.scaleFactor)}});
-  const source=sources.find(s=>s.display_id===String(display.id))||(sources.length===1?sources[0]:null);if(!source||source.thumbnail.isEmpty())throw Error('Screen capture is unavailable. Try Win+Shift+S, then Paste image.');
+  const source=sources.find(s=>s.display_id===String(display.id))||(sources.length===1&&screen.getAllDisplays().length===1?sources[0]:null);if(!source||source.thumbnail.isEmpty())throw Error('Screen capture is unavailable. Try Win+Shift+S, then Paste image.');
   const image=source.thumbnail;
   const overlay=new BrowserWindow({x:display.bounds.x,y:display.bounds.y,width:display.bounds.width,height:display.bounds.height,frame:false,alwaysOnTop:true,skipTaskbar:true,resizable:false,webPreferences:{preload:path.join(__dirname,'capture-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
-  captureSession={overlay,image,display,wasVisible};overlay.setMenu(null);await overlay.loadFile(path.join(__dirname,'capture.html'));overlay.focus();
-  overlay.webContents.send('screen-image',image.toDataURL());overlay.on('closed',()=>{captureSession=null;capturing=false;});
- }catch(e){capturing=false;if(wasVisible)show();dialog.showErrorBox('Screenshot unavailable',e.message);}
+  const session={overlay,image,display,wasVisible,mode};captureSession=session;
+  overlay.on('closed',()=>{if(captureSession===session){captureSession=null;capturing=false;}});
+  overlay.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  overlay.webContents.on('will-navigate',event=>event.preventDefault());overlay.setMenu(null);overlay.setBounds(display.bounds);await overlay.loadFile(path.join(__dirname,'capture.html'));overlay.focus();
+  overlay.webContents.send('screen-image',image.toDataURL());
+ }catch(e){captureSession?.overlay.destroy();captureSession=null;capturing=false;if(wasVisible)show();dialog.showErrorBox('Screenshot unavailable',e.message);}
 }
 ipcMain.handle('capture-result',(event,rect)=>{
- const s=captureSession;if(!s||event.sender!==s.overlay.webContents)throw Error('Invalid capture.');
- if(!rect){s.overlay.close();if(s.wasVisible)show();return;}
- const size=s.image.getSize(),sx=size.width/s.display.bounds.width,sy=size.height/s.display.bounds.height;
- const x=Math.max(0,Math.min(size.width-1,Math.round(rect.x*sx))),y=Math.max(0,Math.min(size.height-1,Math.round(rect.y*sy)));
- const width=Math.min(size.width-x,Math.round(rect.width*sx)),height=Math.min(size.height-y,Math.round(rect.height*sy));if(width<2||height<2)throw Error('Select a larger area.');
- const data=s.image.crop({x,y,width,height}).toDataURL();s.overlay.close();show();win.webContents.send('capture-ready',data);
+ const s=captureSession;if(!s||event.sender!==s.overlay.webContents||event.senderFrame!==event.sender.mainFrame||s.finished)throw Error('Invalid capture.');
+ if(!rect){s.finished=true;s.overlay.close();if(s.wasVisible)show();return;}
+ const current=screen.getAllDisplays().find(d=>d.id===s.display.id);
+ if(!current||current.scaleFactor!==s.display.scaleFactor||JSON.stringify(current.bounds)!==JSON.stringify(s.display.bounds)||
+    rect.viewWidth!==s.display.bounds.width||rect.viewHeight!==s.display.bounds.height){
+  s.finished=true;s.overlay.close();if(s.wasVisible)show();throw Error('Display layout changed. Capture again.');
+ }
+ const selection=frameSelection(rect,s.display.bounds,s.image.getSize());
+ const dataUrl=s.image.crop(selection.pixels).toDataURL();
+ s.finished=true;s.overlay.close();
+ if(s.mode==='legacy'){expand();win.webContents.send('capture-ready',dataUrl);return;}
+ pendingFrame={dataUrl,selection};
+ floatAt(panelBounds(selection.region,s.display.workArea));
+ win.webContents.send('command',{type:'frame',continueThread:s.mode==='add'});show();
 });
 async function analyze(tid,review){
  if(busy.has(tid))throw Error('This thread is already processing.');const apiKey=key();if(!apiKey)throw Error('Open Settings to connect your existing OpenAI key.');
@@ -82,6 +111,16 @@ async function analyze(tid,review){
 }
 ipcMain.handle('desk',async(event,action,a={})=>{
  guard(event);switch(action){
+ case 'frameDiscard':pendingFrame=null;return true;
+ case 'framePreview':return pendingFrame?.dataUrl;
+ case 'frameAttach':{
+  if(!pendingFrame||busy.has(a.tid))throw Error('No available frame.');
+  const {dataUrl,selection}=pendingFrame;
+  store.addCapture(a.tid,dataUrl,'Framed screenshot',selection);
+  pendingFrame=null;return store.snapshot();
+ }
+ case 'addFrame':await capture('add');return true;
+ case 'expand':expand();return true;
  case 'state':return {data:store.snapshot(),status:status()};
  case 'newProspect':if(store.data.settings.profileOrigin)throw Error('Create or link customers in CoverageFit, then use Find shared prospect. Local profile creation is disabled for this connected workspace.');store.newProspect(a.name,a.details);return store.snapshot();
  case 'newThread':return store.newThread(a.title,a.prospectId);
@@ -114,20 +153,21 @@ ipcMain.handle('desk',async(event,action,a={})=>{
  case 'connectOwnerWorkspace': return connectOwnerWorkspace();
  case 'profileSignIn':return previewSignIn(a.origin);
  case 'profileSettings':{const origin=profileOrigin(a.origin);if(origin===ownerOrigin)return connectOwnerWorkspace();if(a.token){if(typeof a.token!=='string'||a.token.length<32||a.token.length>1000)throw Error('Enter the dedicated desktop-profile access token, not your producer or OpenAI key.');if(a.token.startsWith('sk-'))throw Error('Use the desktop-profile token, not an OpenAI key.');if(!safeStorage.isEncryptionAvailable())throw Error('Secure credential storage is unavailable.');fs.writeFileSync(path.join(appDir(),'profile-credential.bin'),safeStorage.encryptString(JSON.stringify({origin,token:a.token})),{mode:0o600});}store.data.settings.profileOrigin=origin;store.save();return status();}
+ case 'legacyShortcut':store.data.settings.legacyShortcut=a.enabled===true;store.save();return true;
  case 'settings':{if(typeof a.model!=='string'||!/^[a-zA-Z0-9._:-]{1,100}$/.test(a.model))throw Error('Enter a valid model ID.');if(a.key){if(typeof a.key!=='string'||!a.key.startsWith('sk-')||a.key.length>1000)throw Error('Enter your existing OpenAI API key.');if(!safeStorage.isEncryptionAvailable())throw Error('Secure credential storage is unavailable. Key was not saved.');fs.writeFileSync(path.join(appDir(),'credential.bin'),safeStorage.encryptString(a.key),{mode:0o600});}store.data.settings.model=a.model;store.save();return status();}
  case 'export':{const out=await dialog.showSaveDialog(win,{defaultPath:'Prospect-Desk-backup.json',filters:[{name:'Workspace backup',extensions:['json']}]});if(out.canceled)return false;fs.writeFileSync(out.filePath,JSON.stringify(store.snapshot(),null,2));return true;}
  default:throw Error('Unknown action.');
  }
 });
 if(!app.requestSingleInstanceLock())app.quit();else{
- app.on('second-instance',()=>{if(win)show();});
+ app.on('second-instance',()=>{if(win)expand();});
  app.whenReady().then(()=>{
   try{store=new Store(appDir());shared=new SharedProfiles(sharedConfig,(url,options)=>net.fetch(url,{...options,credentials:'include'}));}catch(e){dialog.showErrorBox('Workspace needs attention',e.message);app.quit();return;}
   win=new BrowserWindow({width:1360,height:900,minWidth:980,minHeight:650,title:'Prospect Desk',backgroundColor:'#f5f4f0',webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}});win.setMenu(null);
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',e=>e.preventDefault());win.webContents.session.setPermissionRequestHandler((wc,permission,cb)=>cb(false));
   win.loadFile(path.join(__dirname,'index.html'));
-  win.on('close',e=>{if(!quitting){e.preventDefault();win.hide();}});
-  const icon=nativeImage.createFromPath(path.join(__dirname,'tray.png'));tray=new Tray(icon);tray.setToolTip('Prospect Desk • Ctrl+Shift+Space');tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Prospect Desk',click:show},{label:'Capture screenshot',click:capture},{label:'Quit',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',show);
-  const registered=globalShortcut.register('CommandOrControl+Shift+Space',capture);if(!registered)win.webContents.once('did-finish-load',()=>win.webContents.send('command','shortcut-unavailable'));
+  win.on('close',e=>{if(!quitting){e.preventDefault();win.hide();if(compact){pendingFrame=null;win.webContents.send('command','closed-assist');}}});
+  const icon=nativeImage.createFromPath(path.join(__dirname,'tray.png'));tray=new Tray(icon);tray.setToolTip('Prospect Desk • Ctrl+Shift+Space');tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Prospect Desk',click:expand},{label:'Capture screenshot',click:()=>capture('legacy')},{label:'Quit',click:()=>{quitting=true;app.quit();}}]));tray.on('double-click',expand);
+  const registered=globalShortcut.register('CommandOrControl+Shift+Space',()=>capture(store.data.settings.legacyShortcut?'legacy':'quick'));if(!registered)win.webContents.once('did-finish-load',()=>win.webContents.send('command','shortcut-unavailable'));
  });app.on('before-quit',()=>{quitting=true;globalShortcut.unregisterAll();});
 }

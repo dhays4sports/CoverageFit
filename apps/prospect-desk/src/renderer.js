@@ -1,5 +1,13 @@
 const $=s=>document.querySelector(s),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let data,status,active=null,view='threads',busy=false,lastError='',draftTimer,toastTimer,creatingThread=null;
+let compact=false, staged=false, submitting=false;
+const assistPrompts=[
+ ['Explain','Explain what this evidence shows and flag details that need verification.'],
+ ['Compare','Compare the premiums, terms, limits and deductibles across the selected sources.'],
+ ['Extract','Extract visible details and identify missing information. Cite the source for each observation.'],
+ ['Draft reply','Draft an editable response using the supplied evidence. Flag details I should confirm.'],
+ ['Next step','Identify the next producer action and any callback commitments. Distinguish agreed timing from suggested timing.']
+];
 const workflows=[
  ['Quote comparison','Compare these quote or policy screenshots. Extract premiums, policy terms, limits, deductibles, exclusions visible, and meaningful differences. Separate confirmed details from unknowns. Ask me for missing context before drawing conclusions.'],
  ['Property details','Help me interpret the property details in this screenshot for quoting. Identify what is visible and what needs a property record or confirmation. If I ask for square footage, construction, finish, foundation, garage, pool, patio, or condition estimates, label them tentative and explain uncertainty.'],
@@ -25,19 +33,21 @@ function render(){
  const rows=view==='prospects'?data.prospects:data.threads.slice().sort((a,b)=>b.updated.localeCompare(a.updated));
  $('#threadList').innerHTML=rows.filter(x=>[x.name,x.title,data.prospects.find(p=>p.id===x.prospectId)?.name].join(' ').toLowerCase().includes(query)).map(x=>`<button class="thread-entry ${x.id===active?'active':''}" data-open="${x.id}"><strong>${esc(x.name||x.title)}</strong><small>${esc(x.name?`${x.items.length} reviewed items`:(data.prospects.find(p=>p.id===x.prospectId)?.name||'Independent thread'))} · ${date(x.updated||x.created)}</small></button>`).join('')||'<div class="empty-list">Your work will appear here.<br>Capture a screenshot or start a thread.</div>';
  $('#threadList').querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>view==='prospects'?openProspect(b.dataset.open):openThread(b.dataset.open));
+ $('#legacyShortcut').checked=!!data.settings?.legacyShortcut;
+ if(compact)renderAssist();
  if(view==='threads')renderThread();if(view==='prospects')renderProspects();if(view==='tasks')renderTasks();
 }
 function renderThread(){
  const t=thread(),p=prospect();$('#eyebrow').textContent=t?'PERSISTENT WORK THREAD':'CAPTURE → THINK → REVIEW';$('#pageTitle').textContent=t?t.title:'A place for the next step.';
  $('#prospectSelect').innerHTML='<option value="">Independent work thread</option>'+data.prospects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('');$('#prospectSelect').value=t?.prospectId||'';$('#prospectSelect').disabled=busy;
  $('#instruction').value=t?.draft||'';$('#instruction').disabled=busy;$('#send').disabled=busy;$('#send').textContent=busy?'Processing…':t?.captures.length?'Process screenshot ↗':'Send instruction ↗';
- $('#workflowBar').innerHTML=workflows.map(([name],i)=>`<button class="workflow-chip" data-workflow="${i}">${esc(name)}</button>`).join('');$('#workflowBar').querySelectorAll('button').forEach(b=>b.onclick=()=>useWorkflow(+b.dataset.workflow));
+ $('#workflowBar').innerHTML=(compact?assistPrompts:workflows).map(([name],i)=>`<button class="workflow-chip" data-workflow="${i}">${esc(name)}</button>`).join('');$('#workflowBar').querySelectorAll('button').forEach(b=>b.onclick=()=>useWorkflow(+b.dataset.workflow));
  const sent=new Set(t?.messages.flatMap(m=>m.captureIds)||[]),pending=t?.captures.filter(c=>!sent.has(c.id))||[];
  $('#attachments').innerHTML=pending.map(c=>thumb(c,'Attached · saved')).join('');bindImages($('#attachments'));
  if(!t||!t.messages.length){$('#messages').innerHTML=`<div class="welcome"><div class="welcome-symbol">⌗</div><h2>${pending.length?'The screenshot is here.<br>What should we do with it?':'From a screenshot<br>to a useful next step.'}</h2><p>Compare a quote. Understand a property. Prepare a follow-up. Bring the context, work through it, then choose what belongs in the prospect’s profile.</p><div class="start-cards"><button class="start-card" id="welcomeCapture"><strong>⌗ Capture anything</strong><small>Select an area of your screen.<br>Ctrl + Shift + Space</small></button><button class="start-card" id="welcomePaste"><strong>▣ Bring a screenshot</strong><small>Paste an image or attach one<br>you already saved.</small></button></div></div>`;$('#welcomeCapture').onclick=()=>call('capture').catch(()=>{});$('#welcomePaste').onclick=paste;}
  else{$('#messages').innerHTML=t.messages.map(m=>`<article class="message ${m.role}"><div class="message-heading"><b>${m.role==='user'?'YOU':'PROSPECT DESK'}</b><span>${date(m.created)}</span></div><div class="message-body">${esc(m.body)}</div>${m.captureIds.map(cid=>t.captures.find(c=>c.id===cid)).filter(Boolean).map(c=>thumb(c)).join('')}${m.role==='assistant'?`<button class="source-link" data-copy="${m.id}">Copy response / draft</button>`:''}</article>`).join('');bindImages($('#messages'));$('#messages').querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{call('copy',{body:t.messages.find(m=>m.id===b.dataset.copy).body}).then(()=>toast('Copied to clipboard.')).catch(()=>toast('Select the response text and press Ctrl+C.'));});}
  if(busy)$('#messages').insertAdjacentHTML('beforeend','<div class="busy-note">Working through your evidence and instructions…</div>');
- if(lastError) {$('#messages').insertAdjacentHTML('beforeend',`<div class="error-note">${esc(lastError)} <button id="retry" class="text-button">Retry saved instruction</button></div>`);$('#retry').onclick=()=>process(true);}
+ if(!staged && !busy && (lastError || t?.messages.at(-1)?.role==='user')) {$('#messages').insertAdjacentHTML('beforeend',`<div class="error-note">${esc(lastError||'Saved instruction has no completed response.')} <button id="retry" class="text-button">Retry saved instruction</button></div>`);$('#retry').onclick=()=>process(true);}
  $('#messages').scrollTop=$('#messages').scrollHeight;renderProfile(p,t);
 }
 function thumb(c,label){return `<button class="evidence-thumb" data-image="${c.id}"><img src="${c.dataUrl}" alt="${esc(c.label)}"><span>${esc(label||c.label)} · ${date(c.created)}</span></button>`;}
@@ -58,9 +68,13 @@ async function ensureThread(){if(thread())return thread();if(creatingThread)retu
 async function flushDraft(){clearTimeout(draftTimer);const body=$('#instruction').value;if(!thread()&&!body)return;const t=await ensureThread();t.draft=body;await call('draft',{tid:t.id,body});}
 async function openThread(tid){if(busy)return toast('Wait for the current analysis to finish.');await flushDraft();active=tid;view='threads';lastError='';if(prospect()?.shared){try{data=await call('profileRefresh',{pid:prospect().id,opportunityId:thread()?.sharedOpportunityId||null});}catch{}}render();}
 async function openProspect(pid){if(busy)return;await flushDraft();const existing=data.threads.find(t=>t.prospectId===pid);if(existing){active=existing.id;}else{const t=await call('newThread',{prospectId:pid});data.threads.unshift(t);active=t.id;}view='threads';lastError='';if(prospect()?.shared){try{data=await call('profileRefresh',{pid:prospect().id,opportunityId:thread()?.sharedOpportunityId||null});}catch{}}render();}
-async function useWorkflow(i){if(busy)return;const current=$('#instruction').value;await ensureThread();$('#instruction').value=current?current+'\n\n'+workflows[i][1]:workflows[i][1];await flushDraft();$('#instruction').focus();}
-async function process(retry=false){if(busy)return;let t=thread();const body=$('#instruction').value.trim();if(!retry&&!body)return toast('Add an instruction or choose one of the workflow actions.');if(!status.configured){settingsModal();return;}await flushDraft();t=await ensureThread();const tid=t.id;busy=true;lastError='';render();try{const sent=new Set(t.messages.flatMap(m=>m.captureIds));data=await call(retry?'retry':'send',retry?{tid}:{tid,body,captureIds:t.captures.filter(c=>!sent.has(c.id)).map(c=>c.id)});}catch(e){lastError=e.message;const result=await call('state');data=result.data;}finally{busy=false;render();}}
-async function generateReview(){if(busy)return;const t=thread();if(!t)return;if(!t.messages.length&&!t.captures.length)return toast('Add evidence or discuss the prospect first.');if(!status.configured)return settingsModal();const unsent=$('#instruction').value.trim();await flushDraft();if(unsent)return toast('Send your latest instruction before generating a review so it is included.');busy=true;render();try{data=await call('review',{tid:t.id});const review=thread().reviews.find(r=>r.status==='pending');reviewModal(thread(),review);}catch{}finally{busy=false;render();}}
+async function useWorkflow(i){if(busy)return;const current=$('#instruction').value;const prompts=compact?assistPrompts:workflows;await ensureThread();$('#instruction').value=current?current+'\n\n'+prompts[i][1]:prompts[i][1];await flushDraft();$('#instruction').focus();}
+async function process(retry=false){
+ if(busy||submitting)return;submitting=true;
+ try{await submitInstruction(retry);}finally{submitting=false;if(compact)renderAssist();}
+}
+async function submitInstruction(retry){let t=thread();const body=$('#instruction').value.trim();if(!retry&&!body)return toast('Add an instruction or choose one of the workflow actions.');if(!status.configured){settingsModal();return;}await flushDraft();if(staged)await keepFrame();t=await ensureThread();const tid=t.id;busy=true;lastError='';render();try{const sent=new Set(t.messages.flatMap(m=>m.captureIds));data=await call(retry?'retry':'send',retry?{tid}:{tid,body,captureIds:t.captures.filter(c=>!sent.has(c.id)).map(c=>c.id)});}catch(e){lastError=e.message;const result=await call('state');data=result.data;}finally{busy=false;render();}}
+async function generateReview(){if(busy)return;if(staged)return toast('Keep or discard the preview before requesting a review.');const t=thread();if(!t)return;if(!t.messages.length&&!t.captures.length)return toast('Add evidence or discuss the prospect first.');if(!status.configured)return settingsModal();const unsent=$('#instruction').value.trim();await flushDraft();if(unsent)return toast('Send your latest instruction before generating a review so it is included.');busy=true;render();try{data=await call('review',{tid:t.id});const review=thread().reviews.find(r=>r.status==='pending');reviewModal(thread(),review);}catch{}finally{busy=false;render();}}
 function reviewModal(t,r){const reviewItems=r.sharedAttempt?r.sharedAttempt.payload.items:r.items;const locked=!!r.sharedAttempt;modal(`<h2>Review profile updates</h2>${r.sharedOpportunityId?`<p><strong>Review target: ${esc(prospect()?.shared?.customerId)} · ${esc(r.sharedOpportunityId)}</strong></p>`:''}<p>For <strong>${esc(data.prospects.find(p=>p.id===r.prospectId)?.name)}</strong>${data.prospects.find(p=>p.id===r.prospectId)?.shared?' · shared CoverageFit record': ' · local record'}. Edit the wording, choose a confidence level, and uncheck anything you do not want to save. Earlier entries remain in the evidence history.</p>${locked?'<p>A prior shared save has an uncertain result. Retry this unchanged approval to retrieve its receipt. Fields stay locked until it is resolved.</p>':''}${reviewItems.length?reviewItems.map(row=>`<div class="review-row" data-row="${row.id}"><label><input type="checkbox" checked ${locked?'disabled':''}> ${esc(row.label)} <span class="status-tag">${esc(row.kind)}</span></label><textarea aria-label="${esc(row.label)}" ${locked?'disabled':''}>${esc(row.value)}</textarea>${row.kind==='fact'||row.kind==='qualification'?`<label>Policy fact key<input class="field metadata-factKey" ${locked?'disabled':''} value="${esc(row.factKey||'')}" placeholder="Optional stable fact key"></label>`:''}<div class="review-meta"><select aria-label="${r.sharedVersion?'Verification':'Confidence'}" ${locked?'disabled':''}>${(r.sharedVersion&&!locked?['tentative','verified','unverified']:['tentative','verified','unverified','stale','failed']).map(v=>`<option ${v===row.confidence?'selected':''}>${v}</option>`).join('')}</select><select class="metadata-freshness" aria-label="Freshness" ${locked?'disabled':''}>${['unknown','current','stale'].map(v=>`<option ${v===(row.freshness||'unknown')?'selected':''}>${v}</option>`).join('')}</select><input class="field due" aria-label="Due date or time" ${locked?'disabled':''} value="${esc(row.due)}" placeholder="Due date / time (optional)"></div><p class="review-evidence">Owner / speaker: ${esc(row.actorRole||'unknown')} · Timing: ${esc(row.timingConfirmation||'unconfirmed')}${row.target?' · Review target: '+esc(prospect()?.items.find(i=>i.id===row.target)?.label||row.target)+' → '+esc(row.dimension)+' / '+esc(row.resolution):''} · Observed: ${esc(row.observedAt||'not supplied')} · Effective: ${esc(row.effectiveAt||'not supplied')}${row.supersedes?' · Supersedes: '+esc(prospect()?.items.find(i=>i.id===row.supersedes)?.label||row.supersedes):''}${row.kind==='readiness'?' · '+esc(row.readiness||'not_assessed'):''}${row.kind==='transcript'?' · Completeness: '+esc(row.transcriptState||'unverified'):''}</p><div class="review-evidence">${row.sources.map(s=>{const c=t.captures.find(c=>c.id===s),m=t.messages.find(m=>m.id===s);return c?`<button class="source-link" data-review-source="${s}">Screenshot · ${date(c.created)}</button>`:m?esc('Instruction: '+m.body.slice(0,180)):'';}).join('<br>')}</div></div>`).join(''):'<p>No new additions were identified. Add more context in the thread if needed.</p>'}<p class="tiny">“Verified” means you independently checked the information. Approving an AI suggestion alone does not verify it.</p><div class="modal-actions"><button id="dismissReview" class="secondary" ${locked?'disabled':''}>Dismiss review</button><button data-close class="secondary">Keep pending</button><button id="approveReview" class="primary" ${!reviewItems.length?'disabled':''}>${locked?'Retry saved approval':'Save selected updates'}</button></div>`,()=>{
  $('#approveReview').onclick=async()=>{const edits=[...$('#modalBody').querySelectorAll('[data-row]')].filter(el=>el.querySelector('input[type=checkbox]').checked).map(el=>({id:el.dataset.row,value:el.querySelector('textarea').value,confidence:el.querySelector('select').value,due:el.querySelector('.due').value,freshness:el.querySelector('.metadata-freshness')?.value||'unknown',factKey:el.querySelector('.metadata-factKey')?.value||r.items.find(i=>i.id===el.dataset.row)?.factKey||''}));if(!edits.length)return toast('Select at least one update, or dismiss the review.');try{data=await call('approve',{tid:t.id,rid:r.id,edits});closeModal();render();toast(`Selected updates saved to Prospect 360${prospect()?.shared?' in CoverageFit':''}.`);}catch{}};
  $('#dismissReview').onclick=async()=>{try{data=await call('dismiss',{tid:t.id,rid:r.id});closeModal();render();}catch{}};
@@ -85,9 +99,12 @@ $('#prospectSelect').onchange=async()=>{const pid=$('#prospectSelect').value;try
 $('#search').oninput=render;
 ['threads','prospects','tasks'].forEach(v=>$('#'+v+'Nav').onclick=async()=>{if(busy)return toast('Wait for the analysis to finish.');await flushDraft();view=v;render();});
 $('#instruction').addEventListener('input',()=>{clearTimeout(draftTimer);const body=$('#instruction').value;if(thread())thread().draft=body;draftTimer=setTimeout(async()=>{try{const t=await ensureThread();t.draft=body;await call('draft',{tid:t.id,body});}catch{}},400);});
-$('#instruction').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();process();}});
+$('#instruction').addEventListener('keydown',e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey&&(compact||e.ctrlKey||e.metaKey)){e.preventDefault();process();}});
 document.addEventListener('paste',async e=>{const item=[...e.clipboardData.items].find(i=>i.type.startsWith('image/'));if(!item)return;e.preventDefault();const reader=new FileReader();reader.onload=()=>captureMenu(reader.result);reader.readAsDataURL(item.getAsFile());});
-window.desk.onCapture(captureMenu);window.desk.onCommand(cmd=>{if(cmd==='refresh')refresh();if(cmd==='shortcut-unavailable')toast('Capture shortcut is in use. Use the Capture button or Win+Shift+S and Paste image.');});
+window.desk.onCapture(captureMenu);window.desk.onCommand(cmd=>{if(cmd?.type==='frame'){startAssist(cmd.continueThread).catch(e=>toast(e.message));return;}
+ if(cmd==='workspace'){compact=false;document.body.classList.remove('compact');if(staged){const image=$('#stagedFrame').src;discardFrame().then(()=>captureMenu(image));}render();}
+ if(cmd==='closed-assist'){flushDraft().catch(()=>{});clearPreview();}
+ if(cmd==='refresh')refresh();if(cmd==='shortcut-unavailable')toast('Capture shortcut is in use. Use the Capture button or Win+Shift+S and Paste image.');});
 refresh().catch(e=>{$('#messages').textContent='Could not open the workspace: '+e.message;});
 
 async function sharedPicker(onPick){
@@ -99,3 +116,53 @@ async function sharedPicker(onPick){
  $('#runSharedSearch').onclick=()=>search();$('#sharedMore').onclick=()=>search(true);$('#sharedSearch').onkeydown=e=>{if(e.key==='Enter')search();};search();
  });
 }
+
+function clearPreview(){
+ staged=false;$('#stagedFrame').removeAttribute('src');
+ for(const id of ['stagedFrame','keepFrame','discardFrame'])$('#'+id).hidden=true;
+}
+async function discardFrame(){await call('frameDiscard');clearPreview();}
+async function keepFrame(){
+ if(!staged)return;
+ const t=await ensureThread();
+ data=await call('frameAttach',{tid:t.id});clearPreview();render();
+}
+async function startAssist(continuing){
+ await flushDraft();
+ if($('#modal').open)closeModal();
+ if(!continuing){active=null;lastError='';$('#instruction').value='';}
+ compact=true;document.body.classList.remove('assist-profile');view='threads';document.body.classList.add('compact');
+ const image=await call('framePreview');
+ if(!image)return;
+ $('#stagedFrame').src=image;staged=true;
+ for(const id of ['stagedFrame','keepFrame','discardFrame'])$('#'+id).hidden=false;
+ render();$('#instruction').focus();
+}
+function renderAssist(){
+ const t=thread(),p=prospect(),picker=$('#assistThread');
+ picker.replaceChildren(new Option('New independent conversation',''));
+ for(const item of data.threads){
+  const name=data.prospects.find(person=>person.id===item.prospectId)?.name||'Independent';
+  picker.add(new Option(item.title+' · '+name+(item.sharedOpportunityId?' · '+item.sharedOpportunityId:''),item.id));
+ }
+ for(const person of data.prospects)picker.add(new Option('New thread · '+person.name,'prospect/'+person.id));
+ picker.value=t?.id||'';picker.disabled=busy||submitting;
+ $('#assistContext').textContent=p?[p.name,p.shared?.customerId,t.sharedOpportunityId||(p.shared?'No opportunity selected':'Local prospect')].filter(Boolean).join(' · '):'Independent · No prospect associated';
+}
+$('#assistThread').onchange=async()=>{
+ if(busy||submitting)return;
+ const next=$('#assistThread').value;$('#assistThread').disabled=true;await flushDraft();if(next.startsWith('prospect/')){
+  const t=await call('newThread',{prospectId:next.slice(9)});data.threads.unshift(t);active=t.id;
+ }else active=next||null;
+ lastError='';render();
+};
+$('#assistCapture').onclick=async()=>{if(busy||submitting)return;await flushDraft();await keepFrame();await call('addFrame');};
+$('#keepFrame').onclick=()=>keepFrame().catch(()=>{});
+$('#discardFrame').onclick=()=>discardFrame().catch(()=>{});
+$('#assistExpand').onclick=async()=>{await flushDraft();await keepFrame();await ensureThread();await call('expand');};
+$('#legacyShortcut').onchange=async()=>{const enabled=$('#legacyShortcut').checked;await call('legacyShortcut',{enabled});data.settings.legacyShortcut=enabled;};
+
+$('#assistProfile').onclick=()=>{
+ const open=document.body.classList.toggle('assist-profile');
+ $('#assistProfile').setAttribute('aria-expanded',String(open));
+};
