@@ -20,6 +20,11 @@ export async function onRequest(ctx){
  const key=await crypto.subtle.importKey('raw',encoder.encode(env.DH_RECEIPT_SECRET),{name:'HMAC',hash:'SHA-256'},false,['verify']);
  if(!await crypto.subtle.verify('HMAC',key,Uint8Array.from(mac.match(/../g),h=>parseInt(h,16)),encoder.encode(stamp+'.'+body)))return reply(403);
  let p;try{p=JSON.parse(body)}catch{return reply(400)}
+ const crm=p?.crm;
+ if(crm!==undefined){
+   if(!['reserve','accepted','failed','uncertain'].includes(crm)||!['call','text'].includes(p.method))return reply(400);
+   delete p.crm;
+ }
  if(!valid(p))return reply(400);
  try{
  const record=await env.COVERAGEFIT_DB.prepare(`
@@ -30,6 +35,15 @@ export async function onRequest(ctx){
  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
  WHERE tag=excluded.tag AND topic=excluded.topic AND journey=excluded.journey AND method=excluded.method AND timing=excluded.timing
  RETURNING request_id`).bind(p.id,p.tag,p.topic,p.journey,p.method,p.timing,p.permission,p.notification).first();
+ if(record&&crm){
+   const db=env.COVERAGEFIT_DB;
+   if(crm==='reserve'){
+     const claim=await db.prepare("INSERT INTO dh_crm_dispatch_v1(request_id,status) VALUES (?,'reserved') ON CONFLICT DO NOTHING RETURNING request_id").bind(p.id).first();
+     const prior=claim?null:await db.prepare("SELECT status FROM dh_crm_dispatch_v1 WHERE request_id=?").bind(p.id).first();
+     return Response.json({ok:true,dispatch:claim?'send':prior?.status||'uncertain'},{headers:{'Cache-Control':'no-store'}});
+   }
+   await db.prepare("UPDATE dh_crm_dispatch_v1 SET status=? WHERE request_id=? AND status='reserved'").bind(crm,p.id).run();
+ }
  if(record&&ctx.waitUntil&&new URL(request.url).origin==="https://coveragefit.com")ctx.waitUntil(alertDesk(env,p.id));
  return reply(record?200:409)
  }catch{return reply(503)}
