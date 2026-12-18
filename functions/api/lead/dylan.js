@@ -10,14 +10,6 @@ const valid=p=>p&&Object.keys(p).sort().join(',')==='id,journey,method,notificat
 const encoder=new TextEncoder();
 export async function onRequest(ctx){
  const {request,env}=ctx;
- if(new URL(request.url).origin==='https://coveragefit.com'&&new URL(request.url).pathname==='/api/lead/dylan'&&new URL(request.url).search==='?producer-check'){
- const page=body=>new Response(body,{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'no-store','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'",'X-Robots-Tag':'noindex'}});
- if(request.method==='GET')return page('<h1>CoverageFit producer check</h1><p>One test to the configured producer only. No lead or email will be created.</p><form method="post"><label>Single-use check code <input name="code" autocomplete="off" maxlength="64"></label><button>Send one test SMS</button></form>');
- if(request.method!=='POST'||request.headers.get('origin')!=='https://coveragefit.com'||Number(request.headers.get('content-length'))>120)return reply(403);
- const code=new URLSearchParams(await request.text()).get('code');
- if(!code||await sha(code)!=='b8fbf6a9ae616b1f7ad5445969848a77f0e2f6d5b65df4a96b4006486c3af3dd')return reply(403);
- return page('<h1>Producer test</h1><p>'+await notifyProducer(env,'one-send-01-6e',true)+'</p>');
- }
  if(request.method!=='POST')return reply(405);
  if(!env.DH_RECEIPT_SECRET||!env.COVERAGEFIT_DB)return reply(503);
  const stamp=request.headers.get('x-dh-time'),mac=request.headers.get('x-dh-signature');
@@ -47,16 +39,16 @@ function number(value){
  const digits=String(value||'').replace(/\D/g,'');
  return /^1?\d{10}$/.test(digits)?'+1'+digits.slice(-10):'';
 }
-async function notifyProducer(env,id,test=false){
+async function notifyProducer(env,id){
  const db=env.COVERAGEFIT_DB;
  const update=(state,ref=null)=>db.prepare('UPDATE dh_sms_v1 SET state=?,provider_id=?,updated=unixepoch() WHERE request_id=?').bind(state,ref,id).run();
  try{
- const guard=test?"name='once' AND NOT EXISTS(SELECT 1 FROM dh_sms_gate_v1 WHERE name LIKE 'check:%') AND unixepoch()-since BETWEEN 0 AND 900":
+ const guard=
  "name='live' AND EXISTS (SELECT 1 FROM dh_receipts_v1 WHERE request_id=? AND unixepoch(created_at)>since AND unixepoch()-unixepoch(created_at) BETWEEN 0 AND 240)";
- const args=test?[id]:[id,id];
+ const args=[id,id];
  const row=await db.prepare(`INSERT OR IGNORE INTO dh_sms_v1(request_id,state)
- SELECT ?,CASE WHEN (SELECT count(*) FROM dh_sms_v1 WHERE created>unixepoch()-600 AND state!='limited')>=10
- OR (SELECT count(*) FROM dh_sms_v1 WHERE created>unixepoch()-86400 AND state!='limited')>=40 THEN 'limited' ELSE 'reserved' END
+ SELECT ?,CASE WHEN (SELECT count(*) FROM dh_sms_v1 WHERE request_id!='test-01-6e' AND created>unixepoch()-600 AND state!='limited')>=10
+ OR (SELECT count(*) FROM dh_sms_v1 WHERE request_id!='test-01-6e' AND created>unixepoch()-86400 AND state!='limited')>=40 THEN 'limited' ELSE 'reserved' END
  FROM dh_sms_gate_v1 WHERE enabled=1 AND ${guard} RETURNING state`).bind(...args).first();
  if(!row||row.state!=='reserved')return 'skipped';
  const from=number(env.RINGCENTRAL_FROM_NUMBER),to=number(env.PRODUCER_ALERT_PHONE);
@@ -67,22 +59,7 @@ async function notifyProducer(env,id,test=false){
  const auth=await post('/restapi/oauth/token','Basic '+btoa(env.RINGCENTRAL_CLIENT_ID+':'+env.RINGCENTRAL_CLIENT_SECRET),'application/x-www-form-urlencoded',new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:env.RINGCENTRAL_JWT_TOKEN}).toString());
  const token=auth.ok?(await auth.json()).access_token:null;
  if(!token){await update('auth_'+auth.status);return 'auth_failed'}
- if(test){
-  let check='unknown';
-  try{
-   const get=async path=>{const r=await fetch(base+'/restapi/v1.0/account/~/extension/~/phone-number'+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(4000),redirect:'manual'});if(!r.ok)throw Error('status_'+r.status);return r.json()};
-   const numbers=await get('');
-   const line=numbers.records.find(n=>number(n.phoneNumber)===from);
-   if(line&&/^\d+$/.test(line.id)){
-    const data=await get('/'+line.id+'/sms-configuration');
-    const info=data.smsCampaignInfo||{};
-    check=[data.smsBrandInfo?.status,info.status,info.registrationTier,...(info.useCases||[]).map(v=>typeof v==='string'?v:v?.name||v?.type||'unknown'),...(info.useCases?.length?[]:['NoCategories'])].filter(v=>typeof v==='string'&&/^[a-zA-Z0-9 _-]{1,60}$/.test(v)).join(',')||'unavailable';
-   }
-  }catch(e){if(/^status_\d+$/.test(e.message))check=e.message}
-  const claim=await db.prepare("INSERT OR IGNORE INTO dh_sms_gate_v1(name) VALUES (?) RETURNING name").bind('check:'+check).first();
-  if(!claim||!check.startsWith('Verified,Confirmed')){await update('registration_check');return 'blocked'}
- }
- const text=test?'TEST ONLY. CoverageFit producer alert from 408-FARMERS. No real lead. No action needed.':'New website request. Check your CoverageFit desk. https://coveragefit.com/desk/';
+ const text='New website request. Check your CoverageFit desk. https://coveragefit.com/desk/';
  const res=await post('/restapi/v1.0/account/~/extension/~/sms','Bearer '+token,'application/json',JSON.stringify({from:{phoneNumber:from},to:[{phoneNumber:to}],text}));
  const data=await res.json().catch(()=>({}));
  const state=res.ok&&data.id?(['SendingFailed','DeliveryFailed'].includes(data.messageStatus)?'failed':'accepted'):res.ok?'uncertain':'http_'+res.status;
