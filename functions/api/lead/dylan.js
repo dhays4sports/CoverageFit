@@ -2,7 +2,7 @@
 const reply=status=>Response.json({ok:status===200},{status,headers:{'cache-control':'no-store'}});
 const valid=p=>p&&Object.keys(p).sort().join(',')==='id,journey,method,notification,permission,tag,timing,topic'
  &&typeof p.id==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(p.id)
- &&['renewal_a','renewal_b','condo_post','buyer_qr','buyer_guide','auto_search','unrecognized','unattributed','partner_link'].includes(p.tag)
+ &&['rt01_r1','rt01_r2','rt01_r3','rt01_r4','rt01_b1','rt01_b2','rt01_b3','rt01_b4','renewal_a','renewal_b','condo_post','buyer_qr','buyer_guide','auto_search','unrecognized','unattributed','partner_link'].includes(p.tag)
  &&['renewal','buyer','condo','bundle','life','business','rental','rush'].includes(p.topic)
  &&['review','quote','value'].includes(p.journey)&&(['renewal','buyer','condo','bundle'].includes(p.topic)||p.journey==='review')
  &&['email','call','text'].includes(p.method)&&['urgent','month','later','unsure','unknown'].includes(p.timing)
