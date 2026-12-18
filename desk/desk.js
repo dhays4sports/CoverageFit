@@ -29,6 +29,14 @@ async function api(data){
  if(!response.ok)throw Error(({401:'Access denied. Check the producer token.',409:'Record changed or transition unavailable. Refresh first.',507:'Pilot limit reached. Request a larger report.'})[response.status]||'Desk unavailable. Check the Farmers inbox.');
  return response.json()
 }
+function flagUnmatched(){
+ if(!token||demo||$('desk').hidden)return;
+ const missing=rows.filter(r=>!closed(r)&&!has(r,'inbox'));
+ const risk=missing.filter(r=>r.notification!=='accepted'||r.timing==='urgent'||Date.now()-Date.parse(r.created)>=15*60000);
+ $('notice').textContent=missing.length?
+  missing.length+' awaiting inbox confirmation. Immediate review · '+risk.length+' (urgent, delivery uncertain or 15+ minutes old). Open Work queue → Match inbox. Compare full IDs and escalate missing mail before contacting anyone.':'';
+}
+setInterval(flagUnmatched,60000);
 async function refresh(){
  const gen=++epoch;
  try{
@@ -36,7 +44,7 @@ async function refresh(){
  if(gen!==epoch)return;rows=data;loaded=Date.now();active();
  $('desk').hidden=$('lock').hidden=false;$('gate').hidden=true;
  $('notice').textContent=demo?'Practice mode · Fictional requests only. Changes stay in this tab.':'';
- $('state').textContent=demo?'Sample data':'Live · Private';$('refresh').textContent=demo?'Reset sample':'↻ Refresh';render()
+ $('state').textContent=demo?'Sample data':'Live · Private';$('refresh').textContent=demo?'Reset sample':'↻ Refresh';flagUnmatched();render()
  }catch(e){if(gen===epoch){lock();$('notice').textContent=e.message}}
 }
 function render(){
