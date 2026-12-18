@@ -62,11 +62,16 @@ function render(){
  document.querySelectorAll('[data-stage]').forEach(b=>b.onclick=()=>confirmEvent(r,b.dataset.stage));
  if($('copy'))$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(r.id);if(selected===r.id)$('copy').textContent='Copied'}catch{$('copy').textContent='Select ID manually'}};
 }
+function recovery(r){
+ if(demo||closed(r)||has(r,'inbox'))return '';
+ const code='DH-'+r.id.slice(-12);
+ return '<section aria-label="Missing notification"><h3>Missing the email?</h3><p>Search the subject for <strong>'+esc(code)+'</strong> in Farmers and check Junk separately. For older mail use the time and topic.</p><p>Authorized producer only · <a href="https://resend.com/emails" target="_blank" rel="noopener noreferrer">Open Resend sent mail</a>. Find the sent copy. Match the full request ID, recipient, permission and requested channel before using an approved agency record.</p><p class="sub">A sent copy does not confirm inbox delivery. Check duplicates and opt-outs first. If unavailable, escalate the ID. Never guess contact details.</p></section>';
+}
 function detail(r){
  const options=closed(r)?[]:!has(r,'inbox')?['inbox']:!has(r,'valid')?['valid','invalid']:['attempt','reached','eligible','quoted',...(has(r,'quoted')?['bound']:[]),'lost'].filter(k=>!has(r,k));
  if(!has(r,'opt_out'))options.push('opt_out');
  const hint=closed(r)?'Closed. Check agency records before any further action.':!has(r,'inbox')?tips.inbox:!has(r,'valid')?tips.valid:'Check permission, callback window and suppression in Farmers records. Record only completed actions.';
- return '<div class="row"><span class="eyebrow">'+esc(state(r))+'</span><span class="pill">'+esc(r.timing)+'</span></div><h2>'+esc(r.topic)+' · '+esc(r.journey)+'</h2><p>'+esc(tags[r.tag]||r.tag)+'<br>Preferred contact · '+esc(r.method)+' · '+pt(r.created)+'</p><div class="id">'+esc(r.id)+'</div><button id="copy">Copy ID</button><p class="sub">Email provider · '+esc(r.notification)+'</p><hr><p>'+esc(hint)+'</p><small>Recorded milestones</small><p>'+Object.keys(labels).filter(k=>has(r,k)).map(k=>labels[k]).join(' · ')+'</p><div class="buttons">'+options.map((k,i)=>'<button data-stage="'+k+'" class="'+(k==='opt_out'?'stop':i?'':'primary')+'">'+labels[k]+'</button>').join('')+'</div><p class="sub">Logging only. Nothing is sent to the prospect.</p>'
+ return '<div class="row"><span class="eyebrow">'+esc(state(r))+'</span><span class="pill">'+esc(r.timing)+'</span></div><h2>'+esc(r.topic)+' · '+esc(r.journey)+'</h2><p>'+esc(tags[r.tag]||r.tag)+'<br>Preferred contact · '+esc(r.method)+' · '+pt(r.created)+'</p><div class="id">'+esc(r.id)+'</div><button id="copy">Copy ID</button><p class="sub">Email provider · '+esc(r.notification)+'</p>'+recovery(r)+'<hr><p>'+esc(hint)+'</p><small>Recorded milestones</small><p>'+Object.keys(labels).filter(k=>has(r,k)).map(k=>labels[k]).join(' · ')+'</p><div class="buttons">'+options.map((k,i)=>'<button data-stage="'+k+'" class="'+(k==='opt_out'?'stop':i?'':'primary')+'">'+labels[k]+'</button>').join('')+'</div><p class="sub">Logging only. Nothing is sent to the prospect.</p>'
 }
 function confirmEvent(r,k){
  const gen=epoch;$('title').textContent=labels[k]+' · '+r.id.slice(-7);$('explain').textContent=tips[k]+' Entries are permanent in live mode.';$('confirm').showModal();
