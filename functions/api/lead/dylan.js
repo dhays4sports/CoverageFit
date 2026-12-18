@@ -11,7 +11,7 @@ const encoder=new TextEncoder();
 export async function onRequest(ctx){
  const {request,env}=ctx;
  if(new URL(request.url).origin==='https://coveragefit.com'&&new URL(request.url).pathname==='/api/lead/dylan'&&new URL(request.url).search==='?producer-check'){
- const page=body=>new Response(body,{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'",'X-Robots-Tag':'noindex'}});
+ const page=body=>new Response(body,{headers:{'Content-Type':'text/html;charset=UTF-8','Cache-Control':'no-store','Referrer-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; form-action 'self'; frame-ancestors 'none'",'X-Robots-Tag':'noindex'}});
  if(request.method==='GET')return page('<h1>CoverageFit producer check</h1><p>One test to the configured producer only. No lead or email will be created.</p><form method="post"><label>Single-use check code <input name="code" autocomplete="off" maxlength="64"></label><button>Send one test SMS</button></form>');
  if(request.method!=='POST'||request.headers.get('origin')!=='https://coveragefit.com'||Number(request.headers.get('content-length'))>120)return reply(403);
  const code=new URLSearchParams(await request.text()).get('code');
