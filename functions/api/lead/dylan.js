@@ -1,3 +1,4 @@
+import {alertDesk} from '../../../server/desk-push.mjs';
 // Private write-only, per-site endpoint. No CRM projection or access to customer records.
 const reply=status=>Response.json({ok:status===200},{status,headers:{'cache-control':'no-store'}});
 const valid=p=>p&&Object.keys(p).sort().join(',')==='id,journey,method,notification,permission,tag,timing,topic'
@@ -29,40 +30,7 @@ export async function onRequest(ctx){
  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
  WHERE tag=excluded.tag AND topic=excluded.topic AND journey=excluded.journey AND method=excluded.method AND timing=excluded.timing
  RETURNING request_id`).bind(p.id,p.tag,p.topic,p.journey,p.method,p.timing,p.permission,p.notification).first();
- if(record&&ctx.waitUntil&&new URL(request.url).origin==="https://coveragefit.com")ctx.waitUntil(notifyProducer(env,p.id));
+ if(record&&ctx.waitUntil&&new URL(request.url).origin==="https://coveragefit.com")ctx.waitUntil(alertDesk(env,p.id));
  return reply(record?200:409)
  }catch{return reply(503)}
-}
-// Internal alerts only. No caller-supplied destinations, links or message text.
-const sha=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
-function number(value){
- const digits=String(value||'').replace(/\D/g,'');
- return /^1?\d{10}$/.test(digits)?'+1'+digits.slice(-10):'';
-}
-async function notifyProducer(env,id){
- const db=env.COVERAGEFIT_DB;
- const update=(state,ref=null)=>db.prepare('UPDATE dh_sms_v1 SET state=?,provider_id=?,updated=unixepoch() WHERE request_id=?').bind(state,ref,id).run();
- try{
- const guard=
- "name='live' AND EXISTS (SELECT 1 FROM dh_receipts_v1 WHERE request_id=? AND unixepoch(created_at)>since AND unixepoch()-unixepoch(created_at) BETWEEN 0 AND 240)";
- const args=[id,id];
- const row=await db.prepare(`INSERT OR IGNORE INTO dh_sms_v1(request_id,state)
- SELECT ?,CASE WHEN (SELECT count(*) FROM dh_sms_v1 WHERE request_id!='test-01-6e' AND created>unixepoch()-600 AND state!='limited')>=10
- OR (SELECT count(*) FROM dh_sms_v1 WHERE request_id!='test-01-6e' AND created>unixepoch()-86400 AND state!='limited')>=40 THEN 'limited' ELSE 'reserved' END
- FROM dh_sms_gate_v1 WHERE enabled=1 AND ${guard} RETURNING state`).bind(...args).first();
- if(!row||row.state!=='reserved')return 'skipped';
- const from=number(env.RINGCENTRAL_FROM_NUMBER),to=number(env.PRODUCER_ALERT_PHONE);
- if(!from||!to||await sha(from+'|'+to)!=='73f944ca390bd108340a6693a55a7c19fe5d1dc06de7a8f1b52c4b7a0bcbb48c'||!env.RINGCENTRAL_CLIENT_ID||!env.RINGCENTRAL_CLIENT_SECRET||!env.RINGCENTRAL_JWT_TOKEN){
- await update('configuration');return 'configuration'}
- const base='https://platform.ringcentral.com';
- const post=(path,authorization,type,body)=>fetch(base+path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6500),headers:{Authorization:authorization,'Content-Type':type},body});
- const auth=await post('/restapi/oauth/token','Basic '+btoa(env.RINGCENTRAL_CLIENT_ID+':'+env.RINGCENTRAL_CLIENT_SECRET),'application/x-www-form-urlencoded',new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:env.RINGCENTRAL_JWT_TOKEN}).toString());
- const token=auth.ok?(await auth.json()).access_token:null;
- if(!token){await update('auth_'+auth.status);return 'auth_failed'}
- const text='New website request. Check your CoverageFit desk. https://coveragefit.com/desk/';
- const res=await post('/restapi/v1.0/account/~/extension/~/sms','Bearer '+token,'application/json',JSON.stringify({from:{phoneNumber:from},to:[{phoneNumber:to}],text}));
- const data=await res.json().catch(()=>({}));
- const state=res.ok&&data.id?(['SendingFailed','DeliveryFailed'].includes(data.messageStatus)?'failed':'accepted'):res.ok?'uncertain':'http_'+res.status;
- await update(state,data.id?String(data.id):null);return state;
- }catch{await update('uncertain').catch(()=>{});return 'uncertain'}
 }
