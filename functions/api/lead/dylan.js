@@ -67,6 +67,20 @@ async function notifyProducer(env,id,test=false){
  const auth=await post('/restapi/oauth/token','Basic '+btoa(env.RINGCENTRAL_CLIENT_ID+':'+env.RINGCENTRAL_CLIENT_SECRET),'application/x-www-form-urlencoded',new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:env.RINGCENTRAL_JWT_TOKEN}));
  const token=auth.ok?(await auth.json()).access_token:null;
  if(!token){await update('auth_'+auth.status);return 'auth_failed'}
+ if(test){
+  let check='unknown';
+  try{
+   const get=async path=>{const r=await fetch(base+'/restapi/v1.0/account/~/extension/~/phone-number'+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(4000),redirect:'error'});if(!r.ok)throw Error('status_'+r.status);return r.json()};
+   const numbers=await get('');
+   const line=numbers.records.find(n=>number(n.phoneNumber)===from);
+   if(line&&/^\d+$/.test(line.id)){
+    const data=await get('/'+line.id+'/sms-configuration');
+    const info=data.smsCampaignInfo||{};
+    check=[data.smsBrandInfo?.status,info.status,...(info.useCases||[])].filter(v=>typeof v==='string'&&/^[a-zA-Z_]{1,45}$/.test(v)).join(',')||'unavailable';
+   }
+  }catch(e){if(/^status_\d+$/.test(e.message))check=e.message}
+  await db.prepare("INSERT OR IGNORE INTO dh_sms_gate_v1(name) VALUES (?)").bind('check:'+check).run();
+ }
  const text=test?'TEST ONLY. CoverageFit producer alert from 408-FARMERS. No real lead. No action needed.':'New website request. Check your CoverageFit desk. https://coveragefit.com/desk/';
  const res=await post('/restapi/v1.0/account/~/extension/~/sms','Bearer '+token,'application/json',JSON.stringify({from:{phoneNumber:from},to:[{phoneNumber:to}],text}));
  const data=await res.json().catch(()=>({}));
